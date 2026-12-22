@@ -5,7 +5,9 @@ __pycache__/
 original/
 # microdatos de la ENDES: se descargan del INEI con 01_descargar_endes.py
 datos/raw/
-# solo se publican los insumos distritales que los scripts no regeneran
+# solo se publican los insumos distritales que tardan en regenerarse o vienen de Earth Engine
 datos/ckpt/*
-!datos/ckpt/emb_distrito_media_*.parquet
+!datos/ckpt/emb_distrito_20*.parquet
 !datos/ckpt/cov_*.parquet
+datos/ckpt/cov_socio.parquet
+salidas/mapas_anemia_distrital.png

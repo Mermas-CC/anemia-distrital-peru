@@ -1,37 +1,43 @@
-"""Piezas comunes de la validación dejando fuera un departamento a la vez (LODO)."""
-import numpy as np
-import pandas as pd
+"""Validación dejando fuera un departamento, con todo lo aprendido (PCA, GVF, pesos) reestimado en cada partición."""
+import numpy as np, pandas as pd
 from joblib import Parallel, delayed
 from sklearn.ensemble import HistGradientBoostingRegressor, RandomForestRegressor
 from fay_herriot import ajustar
+from particiones import elegibles, particion
 
-def nuevo_ml(tipo):
-    if tipo == "RF": return RandomForestRegressor(n_estimators=500, min_samples_leaf=10, max_features=0.5, random_state=0, n_jobs=1)
-    return HistGradientBoostingRegressor(max_depth=3, learning_rate=0.03, max_iter=300, min_samples_leaf=30, l2_regularization=1.0, random_state=0)
+def nuevo_ml(tipo, **k):
+    if tipo == "RF": return RandomForestRegressor(**{"n_estimators": 500, "min_samples_leaf": 10, "max_features": .5, "random_state": 0, "n_jobs": 1, **k})
+    return HistGradientBoostingRegressor(**{"max_depth": 3, "learning_rate": .03, "max_iter": 300, "min_samples_leaf": 30, "l2_regularization": 1.0, "random_state": 0, **k})
 
-def lodo_fh(d, nombre, cols):
-    partes = []
-    for dep in d.dep.unique():
-        te = d[d.dep == dep]; pred, var = ajustar(d[d.dep != dep], cols).sintetico(te)
-        partes.append(pd.DataFrame({"modelo": nombre, "UBIGEO": te.UBIGEO.values, "pred": pred, "var_pred": var}))
-    return pd.concat(partes, ignore_index=True)
+def _pliegue(R, t, dep, fh, ml, v, sfh, Cs):
+    el = elegibles(t, R); ent, te = el[el.str[:2] != dep], el[el.str[:2] == dep]
+    tr, X, var, s2, info = particion(R, t, ent, v); Xt = X.loc[te].reset_index(names="UBIGEO"); out = []
+    def agrega(nm, pred, vp=np.nan, rho=np.nan): out.append(pd.DataFrame({"modelo": nm, "UBIGEO": te, "dep": dep, "pred": pred, "var_pred": vp, "rho": rho, "p_dir": t.p_dir[te].values, "var_dir": var[te].values, "w": 1 / (s2 + var[te].values)}))
+    for nm, c in fh.items(): agrega(f"FH-{nm}" if c else "Constante", *ajustar(tr, c).sintetico(Xt))
+    for nm, (tipo, c, k) in ml.items(): agrega(nm, nuevo_ml(tipo, **k).fit(tr[c], tr.p_dir, sample_weight=1 / (s2 + tr.var_dir)).predict(Xt[c]))
+    if sfh:
+        from espacial import ajustar_predecir
+        s, q = R.index.get_indexer(ent), R.index.get_indexer(te)
+        for nm, c in sfh.items(): p, vp, i = ajustar_predecir(tr, c, s, X, Cs); agrega(f"SFH-{nm}", p[q], vp[q], i["rho"])
+    return pd.concat(out), {"dep": dep, **info}
 
-def _pliegue(d, dep, nombre, cols, tipo, s2B):
-    tr, te = d[d.dep != dep], d[d.dep == dep]
-    m = nuevo_ml(tipo).fit(tr[cols], tr.p_dir, sample_weight=1 / (s2B + tr.var_dir))
-    return pd.DataFrame({"modelo": nombre, "UBIGEO": te.UBIGEO.values, "pred": m.predict(te[cols])})
+def lodo(R, t, fh={}, ml={}, v="v_obs", sfh={}, Cs=None, n_jobs=8):
+    deps = sorted(elegibles(t, R).str[:2].unique()); r = Parallel(n_jobs=n_jobs)(delayed(_pliegue)(R, t, d, fh, ml, v, sfh, Cs) for d in deps)
+    cv = pd.concat([x[0] for x in r], ignore_index=True); cv["err"] = cv.pred - cv.p_dir; return cv, pd.DataFrame([x[1] for x in r])
 
-def lodo_ml(d, modelos, s2B, n_jobs=8):
-    """modelos = [(nombre, columnas, "RF"|"GBM")]. Un proceso de un hilo por departamento: con ~1200 filas es más rápido que muchos hilos."""
-    return pd.concat(Parallel(n_jobs=n_jobs)(delayed(_pliegue)(d, dep, nm, c, t, s2B) for nm, c, t in modelos for dep in d.dep.unique()), ignore_index=True)
+def metricas(cv):
+    def f(g):
+        con = g.var_pred.notna().all()
+        return pd.Series({"RMSE_ponderado": np.sqrt(np.average(g.err ** 2, weights=g.w)), "RMSE": np.sqrt((g.err ** 2).mean()), "RMSE_sin_ruido": np.sqrt(max((g.err ** 2 - g.var_dir).mean(), 0)),
+                          "sesgo": g.err.mean(), "corr": np.corrcoef(g.pred, g.p_dir)[0, 1], "cobertura95": (g.err.abs() <= 1.96 * np.sqrt(g.var_pred + g.var_dir)).mean() if con else np.nan,
+                          "rho_medio": g.rho.mean(), "distritos": len(g)})
+    return cv.groupby("modelo").apply(f, include_groups=False).sort_values("RMSE_ponderado")
 
-def bootstrap_dif(e2, info, s2B, m1, m0, B=2000):
-    """RMSE ponderado de m1 menos m0, IC 95 % remuestreando departamentos."""
-    w = (1 / (s2B + info.var_dir)).values; deps = info.dep.unique()
-    idx = {d: np.where(info.dep.values == d)[0] for d in deps}
-    rng = np.random.default_rng(0); a, b = e2[m1].values, e2[m0].values
-    r = lambda i: np.sqrt(np.average(a[i], weights=w[i])) - np.sqrt(np.average(b[i], weights=w[i]))
-    reps = [r(np.concatenate([idx[d] for d in rng.choice(deps, len(deps))])) for _ in range(B)]
-    pdp = e2.assign(dep=info.dep.values).groupby("dep")[[m1, m0]].mean()
-    return {"dif": r(np.arange(len(e2))), "ic95_inf": np.quantile(reps, .025), "ic95_sup": np.quantile(reps, .975),
-            "dep_mejora": int((pdp[m1] < pdp[m0]).sum()), "dep_total": len(deps)}
+def bootstrap_dif(cv, m1, m0, B=2000):
+    """RMSE ponderado de m1 menos m0 (mismos distritos y pesos), IC 95 % remuestreando departamentos."""
+    a, b = (cv[cv.modelo == m].set_index("UBIGEO").sort_index() for m in (m1, m0)); assert a.index.equals(b.index)
+    w, dep = a.w.values, a.dep.values; ea, eb = a.err.values ** 2, b.err.values ** 2; deps = np.unique(dep); rng = np.random.default_rng(0)
+    S = np.array([[(w * ea)[dep == d].sum(), (w * eb)[dep == d].sum(), w[dep == d].sum()] for d in deps])
+    r = lambda s: np.sqrt(s[..., 0] / s[..., 2]) - np.sqrt(s[..., 1] / s[..., 2])
+    reps = r(S[rng.integers(0, len(deps), (B, len(deps)))].sum(1)); g = pd.DataFrame({"d": dep, "a": ea, "b": eb}).groupby("d").mean()
+    return {"modelo": m1, "menos": m0, "dif": float(r(S.sum(0))), "ic95_inf": np.quantile(reps, .025), "ic95_sup": np.quantile(reps, .975), "dep_mejora": int((g.a < g.b).sum()), "dep_total": len(deps)}

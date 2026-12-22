@@ -1,40 +1,32 @@
-"""Validación temporal: ajustar con ENDES 2017-2022 y predecir la prevalencia distrital de 2023-2024."""
+"""Validación temporal prospectiva: todo (encuesta, GVF, PCA y embeddings) usa solo 2017-2022; se predice la prevalencia distrital de 2023-2024."""
 import importlib
 import numpy as np, pandas as pd
 from comun import *
 from espacial import ajustar_predecir
 from fay_herriot import ajustar
-from validacion import bootstrap_dif, nuevo_ml
-prep, esp = importlib.import_module("02_preparar"), importlib.import_module("07_espacial")
-X, _, conj, Cs = esp.preparar(); nn = pd.read_parquet(CKPT / "ninos_2017_2024.parquet"); pos = pd.Index(X.UBIGEO)
-ent, pru = nn[nn.ANIO <= 2022], nn[nn.ANIO >= 2023]
-d1, p1 = prep.directo(ent, ent.anemia); d2, p2 = prep.directo(pru, pru.anemia)
-tr = d1.merge(X, on="UBIGEO"); te = d2[d2.UBIGEO.isin(X.UBIGEO)].reset_index(drop=True); te["dep"] = te.UBIGEO.str[:2]; tr["dep"] = tr.UBIGEO.str[:2]
-s, t = pos.get_indexer(tr.UBIGEO), pos.get_indexer(te.UBIGEO); s2B = ajustar(tr, TRAD + PCS).s2
-print(f"Entrenamiento: {len(tr)} distritos, anemia {p1:.3f} | prueba: {len(te)} distritos, anemia {p2:.3f} | sin muestra previa: {(~te.UBIGEO.isin(tr.UBIGEO)).sum()}")
-P = {"0: media nacional": np.full(len(te), p1)}
-g = ent[ent.UBIGEO.isin(X.UBIGEO)].assign(dep=ent.UBIGEO.str[:2]); g["wy"] = g.w * g.anemia; md = g.groupby("dep")[["wy", "w"]].sum(); md = md.wy / md.w
-P["0: media del departamento"] = te.dep.map(md).values
-P["Directa 2017-2022"] = te.UBIGEO.map(tr.set_index("UBIGEO").p_dir).values
-for nm, c in conj.items():
-    f = ajustar(tr, c); e, _ = f.sintetico(X); e[s] = f.eblup; P[f"FH-{nm}"] = e[t]
-    P[f"SFH-{nm}"] = ajustar_predecir(tr, c, s, X, Cs)[0][t]
-for nm in ("A2: geo+censo", "B2: geo+censo+AE", "A3: geo+censo+ubicación", "B3: geo+censo+ubicación+AE"):
-    m = nuevo_ml("RF").set_params(n_jobs=6).fit(tr[conj[nm]], tr.p_dir, sample_weight=1 / (s2B + tr.var_dir)); P[f"RF-{nm}"] = m.predict(X[conj[nm]])[t]
-P = pd.DataFrame(P); w = 1 / (s2B + te.var_dir).values; con = te.UBIGEO.isin(tr.UBIGEO).values
-filas = []
-for grupo, k in (("todos", np.ones(len(te), bool)), ("con muestra previa", con), ("sin muestra previa", ~con)):
-    for m in P:
-        if P[m][k].isna().any(): continue
-        e = P[m].values[k] - te.p_dir.values[k]; sesgo = np.average(e, weights=w[k])
-        filas.append({"grupo": grupo, "modelo": m, "n": int(k.sum()), "RMSE_ponderado": np.sqrt(np.average(e ** 2, weights=w[k])), "RMSE_sin_sesgo": np.sqrt(np.average((e - sesgo) ** 2, weights=w[k])),
-                      "sesgo": sesgo, "corr": np.corrcoef(P[m].values[k], te.p_dir.values[k])[0, 1] if P[m][k].nunique() > 1 else np.nan})
-r = pd.DataFrame(filas).sort_values(["grupo", "RMSE_ponderado"]); r.to_csv(OUT / "validacion_temporal.csv", index=False)
-e2 = P.sub(te.p_dir, axis=0) ** 2; difs = []
-pares = [(f"{m}-{a}", f"{m}-{b}") for m in ("FH", "SFH") for a, b in esp.PARES] + [("SFH-A2: geo+censo", "FH-A2: geo+censo"), ("SFH-B2: geo+censo+AE", "FH-B2: geo+censo+AE"), ("FH-B2: geo+censo+AE", "SFH-A2: geo+censo"), ("FH-B2: geo+censo+AE", "0: media del departamento"), ("FH-B2: geo+censo+AE", "Directa 2017-2022")]
-for grupo, k in (("todos", np.ones(len(te), bool)), ("con muestra previa", con), ("sin muestra previa", ~con)):
-    for a, b in pares:
-        if e2.loc[k, b].isna().any(): continue
-        difs.append({"grupo": grupo, "modelo": a, "menos": b, **bootstrap_dif(e2[k].reset_index(drop=True), te[k].reset_index(drop=True), s2B, a, b)})
-difs = pd.DataFrame(difs); difs.to_csv(OUT / "diferencias_temporal.csv", index=False)
-print(r.round(4).to_string(index=False), difs.round(4).to_string(index=False), sep="\n\n")
+from particiones import CONJ, crudas, elegibles, estadisticas, gvf, marco_ninos, particion
+from validacion import bootstrap_dif, metricas, nuevo_ml
+esp = importlib.import_module("07_espacial")
+
+def experimento(anios_emb):
+    nn, marco = marco_ninos(); R = crudas(anios_emb); a, b = nn[nn.ANIO <= 2022], nn[nn.ANIO >= 2023]
+    t1, t2 = estadisticas(a, a.anemia, marco), estadisticas(b, b.anemia, marco); e1, e2 = elegibles(t1, R), elegibles(t2, R); tr, X, v1, s2, info = particion(R, t1, e1)
+    v2 = gvf(t2, e2)[0]; p1 = np.average(a.anemia, weights=a.w); s, q = R.index.get_indexer(e1), R.index.get_indexer(e2)     # la GVF de 2023-2024 solo entra en los pesos de la métrica
+    P = {"0: media nacional": np.full(len(e2), p1)}; g = t1[t1.index.isin(R.index)]; md = g.groupby(g.index.str[:2])[["wy", "W"]].sum(); P["0: media del departamento"] = pd.Series(e2.str[:2]).map(md.wy / md.W).values
+    P["Directa 2017-2022"] = tr.set_index("UBIGEO").p_dir.reindex(e2).values
+    for nm, c in CONJ.items():
+        f = ajustar(tr, c); e, _ = f.sintetico(X); e[s] = f.eblup; P[f"FH-{nm}"] = e[q]; P[f"SFH-{nm}"] = ajustar_predecir(tr, c, s, X, esp.cov_sar(R))[0][q]
+    for nm in ("A2: geo+censo", "B2: geo+censo+AE", "A3: geo+censo+ubicación", "B3: geo+censo+ubicación+AE"): P[f"RF-{nm}"] = nuevo_ml("RF", n_jobs=4).fit(tr[CONJ[nm]], tr.p_dir, sample_weight=1 / (s2 + tr.var_dir)).predict(X[CONJ[nm]])[q]
+    cv = pd.concat([pd.DataFrame({"modelo": m, "UBIGEO": e2, "dep": e2.str[:2], "pred": p, "p_dir": t2.p_dir[e2].values, "var_dir": v2[e2].values, "w": 1 / (s2 + v2[e2].values), "var_pred": np.nan, "rho": np.nan}) for m, p in P.items()], ignore_index=True)
+    cv["err"] = cv.pred - cv.p_dir; print(f"Embeddings {anios_emb[0]}-{anios_emb[-1]} | ajuste: {len(e1)} distritos ({p1:.3f}) | prueba: {len(e2)} ({np.average(b.anemia, weights=b.w):.3f}) | sin muestra previa: {(~e2.isin(e1)).sum()}"); return cv, set(e1)
+
+if __name__ == "__main__":
+    M, D = [], []; pares = [(f"{m}-{a}", f"{m}-{b}") for m in ("FH", "SFH") for a, b in esp.PARES] + [("RF-B2: geo+censo+AE", "RF-A2: geo+censo"), ("SFH-B2: geo+censo+AE", "FH-B2: geo+censo+AE"), ("FH-B2: geo+censo+AE", "SFH-A2: geo+censo"), ("FH-B2: geo+censo+AE", "FH-A3: geo+censo+ubicación"), ("FH-B2: geo+censo+AE", "0: media del departamento"), ("FH-B2: geo+censo+AE", "Directa 2017-2022"), ("FH-A2: geo+censo", "Directa 2017-2022"), ("FH-A3: geo+censo+ubicación", "Directa 2017-2022")]
+    for emb in (list(range(2017, 2023)), ANIOS):          # el segundo reproduce la versión con fuga, solo para comparar
+        cv, prev = experimento(emb); et = f"{emb[0]}-{emb[-1]}"; con = cv.UBIGEO.isin(prev)
+        for grupo, k in (("todos", con | True), ("con muestra previa", con), ("sin muestra previa", ~con)):
+            c = cv[k]; c = c[~c.modelo.isin(c.modelo[c.pred.isna()].unique())]; M.append(metricas(c).drop(columns=["cobertura95", "rho_medio"]).reset_index().assign(grupo=grupo, embeddings=et))
+            c_ = c.assign(p=c.err * c.w).groupby("modelo")[["p", "w"]].sum(); M[-1]["sesgo_pond"] = M[-1].modelo.map(c_.p / c_.w)
+            D += [{"grupo": grupo, "embeddings": et, **bootstrap_dif(c, a, b)} for a, b in pares if {a, b} <= set(c.modelo)]
+    M, D = pd.concat(M), pd.DataFrame(D); M.to_csv(OUT / "validacion_temporal.csv", index=False); D.to_csv(OUT / "diferencias_temporal.csv", index=False)
+    print(M[M.embeddings == "2017-2022"].round(4).to_string(index=False), D.round(4).to_string(index=False), sep="\n\n")
