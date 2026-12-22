@@ -1,4 +1,4 @@
-"""Estimaciones distritales (CSV) y Figura 1 (en inglés, 400 ppp)."""
+"""Estimaciones distritales (CSV) y mapas (en inglés, PNG de 400 ppp y PDF vectorial)."""
 import importlib
 import matplotlib; matplotlib.use("Agg")
 import matplotlib.pyplot as plt
@@ -26,4 +26,4 @@ for ax, (col, tit, cmap, vmax) in zip(ejes, [("p_dir", "A. Direct estimate (ENDE
     mapa.plot(column=col, ax=ax, cmap=cmap, vmin=0, vmax=vmax, legend=True, linewidth=.1, edgecolor="#999999",
               legend_kwds={"orientation": "horizontal", "shrink": .7, "pad": .02, "label": "Standard error" if col == "se_fhB2" else "Anemia prevalence"}, missing_kwds={"color": "#e0e0e0"})
     ax.set_title(tit, fontsize=11); ax.axis("off")
-fig.tight_layout(); fig.savefig(OUT / "figure1_maps.png", dpi=400, bbox_inches="tight")
+fig.tight_layout(); [fig.savefig(OUT / f"fig_maps.{e}", dpi=400, bbox_inches="tight") for e in ("png", "pdf")]

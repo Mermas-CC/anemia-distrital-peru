@@ -15,11 +15,12 @@ Todo corre en CPU; no hace falta GPU, R ni cuenta de Earth Engine. Requiere [uv]
 | `01_descargar_endes.py` | Baja ENDES 2017–2024 del INEI |
 | `02_preparar.py` | Armoniza niños, marco de conglomerados con estratos y covariables |
 | `03_modelos.py` | Fay-Herriot, RF, GBM y validación por departamento |
-| `04_salidas.py` | Estimaciones distritales y Figura 1 (400 ppp) |
+| `04_salidas.py` | Estimaciones distritales y mapas (PNG de 400 ppp y PDF) |
 | `05_conglomerados.py` | Prueba por conglomerado (se omite sin `emb_cong_*`) |
 | `06_sensibilidad.py` | Sin estratos, criterio OMS 2024 y sin ajuste por altitud |
 | `07_espacial.py` | Fay-Herriot espacial (SAR) frente al básico |
 | `08_temporal.py` | Ajusta solo con 2017–2022 y predice 2023–2024 |
+| `09_figura_aporte.py` | Figura del aporte de AlphaEarth por modelo y covariables |
 
 `particiones.py` estima dentro de cada entrenamiento todo lo que se aprende de los datos (medianas, escalas, componentes principales, varianzas y pesos). `validacion.py` tiene la validación compartida; `espacial.py`, el modelo espacial; `fay_herriot.py` sustituye al paquete `sae` de R; `comun.py`, rutas y parámetros. `anemia_local.ipynb` muestra los resultados guardados en `salidas/`.
 
