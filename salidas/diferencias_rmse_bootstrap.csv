@@ -1,0 +1,4 @@
+modelo,menos,dif,ic95_inf,ic95_sup,dep_mejora,dep_total
+FH-B2: geo + pobreza + censo + PCs,FH-A2: geo + pobreza + censo,-0.008086437916010797,-0.01226714124017953,-0.00438837465887993,19,25
+FH-B: trad + PCs,FH-A: tradicionales,-0.010604529611334984,-0.01756611341215864,-0.004363780666233922,19,25
+FH-B: trad + PCs,FH-A2: geo + pobreza + censo,5.9970893700384e-05,-0.006041890549223937,0.0065489593224858375,13,25

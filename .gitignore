@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.DS_Store
+.ipynb_checkpoints/
+original/
+# microdatos de la ENDES: se descargan del INEI con 01_descargar_endes.py
+datos/raw/
+# solo se publican los insumos distritales que los scripts no regeneran
+datos/ckpt/*
+!datos/ckpt/emb_distrito_media_*.parquet
+!datos/ckpt/cov_*.parquet
